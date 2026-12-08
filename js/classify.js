@@ -97,6 +97,8 @@
     {
       name: 'Traditions and Celebrations',
       strong: /\b(holidays?|festivals?|celebrations?|christmas|hanukkah|chanukah|diwali|eid|ramadan|holi|lunar new year|chinese new year|kwanzaa|passover|easter|thanksgiving|halloween|valentine'?s day|birthdays?|nowruz|vaisakhi|day of the dead|rosh hashanah|new year|powwows?|potlatch|traditions?|manners and customs|social life and customs|customs)\b/,
+      // weak terms count only when the book also names a holiday, a culture or a faith practice
+      weak: ['food|cooking|baking|recipes|meals|dinners?|bread|dumplings|soups?'],
       terms: ['weddings?|parties|feasts?', 'food|cooking|baking|recipes|meals|dinners?|bread|dumplings|soups?',
         'heritage|culture|cultural|ancestors', 'clothing|dress|saris?|hijab|dupattas?|turbans?|costumes?',
         'religio\\w+|muslims?|islam\\w*|jews|jewish|judaism|hindu\\w*|sikh\\w*|buddhis\\w+|prayer|mosques?|temples?'],
@@ -105,7 +107,10 @@
     {
       name: 'Real People & True Stories',
       strong: /\b(biograph(y|ies|ical)|autobiograph\w+|memoirs?|true stor(y|ies)|history|indigenous peoples?|first nations|inuit|m[eé]tis|native peoples?|indians of north america|residential schools?|civil rights|activists?|activism|social justice|black history|truth and reconciliation)\b/,
+      // a summary that says outright that the story is true
+      descStrong: /\b(true stor(y|ies)|based on (a |an |the )?(true|real|actual)|real[- ]life (story|events?|person|people))\b/,
       terms: ['world war|veterans?|soldiers?|remembrance day|war', 'refugees?|immigra\\w+|emigration',
+        'holocaust|concentration camps?|nazis?|genocide|internment', 'historical',
         'scientists?|inventors?|artists?|musicians?|athletes?|explorers?|leaders?',
         'slavery|underground railroad|segregation|racism|discrimination|human rights|protest\\w*|suffrag\\w+',
         'anishinaabe\\w*|ojibw\\w+|cree|haudenosaunee|mohawk|mi\'?kmaq|dene|haida|treaties|elders'],
@@ -138,13 +143,15 @@
     },
     {
       name: 'Kid Life and My Community',
-      strong: /\b(schools?|first day of school|kindergarten|classrooms?|teachers?|neighbou?rhoods?|communit(y|ies)|community helpers|city and town life|cities and towns|occupations|life skills)\b/,
+      strong: /\b(schools?|first day of school|kindergarten|classrooms?|teachers?|neighbou?rs?|neighbou?rhoods?|communit(y|ies)|community helpers|city and town life|cities and towns|occupations|life skills)\b/,
       terms: ['fire ?fighters?|police|doctors?|nurses?|dentists?|veterinarians?|mail carriers?|librar(y|ies|ians?)|farmers?|bus drivers?',
         'buses|trucks?|trains?|cars?|vehicles|transportation|airplanes?|boats?|bicycles?|construction',
         'bedtime|bath(s|time)?|teeth|toilet training|hygiene|sleep|manners|etiquette|safety|chores|routines',
         'how[- ]to|directions|maps?|shopping|stores?|markets?|money', 'soccer|hockey|baseball|basketball|swimming|play|playgrounds?|games|teamwork|teams?',
-        'travel|vacations?|moving|apartment houses|homes?|houses?|farms?|villages'],
-      desc: ['school|classroom|teacher', 'neighbou?rhood|community|town|city', 'bus|truck|train', 'how to']
+        'travel|vacations?|moving|apartment houses|homes?|houses?|farms?|villages',
+        'potlucks?|block part(y|ies)|community gardens?|cooperat\\w+|helping|sharing'],
+      desc: ['school|classroom|teacher', 'neighbou?rhood|community|town|city', 'bus|truck|train', 'how to',
+        'neighbou?rs?|potluck|come together|work(ing)? together']
     },
     {
       name: 'Who I Am',
@@ -588,26 +595,43 @@
 
   /* ---------- genre ---------- */
 
+  // Catch-all bookseller categories that say nothing about the book itself.
+  function genreHeads(c) {
+    return c.heads.map(function (h) {
+      return h.replace(/holidays & celebrations \/ other(, non-religious)?/g, ' ')   // "no particular holiday"
+        .replace(/non-religious/g, ' ')
+        .replace(/fairy tales & folklore \/ adaptations/g, 'folklore adaptations');   // a modern retelling
+    });
+  }
+
   function scoreGenres(list, c, nonfiction) {
+    var heads = genreHeads(c);
     var results = list.map(function (g, order) {
       var score = 0, matched = [];
       var strongW = g.soft ? 3 : 5, termW = g.soft ? 1 : 2, termCap = g.soft ? 5 : 6, descW = g.soft ? 0.5 : 1;
       if (g.strongW) { strongW = g.strongW; termW = g.termW; termCap = g.termCap; }
       if (g.factual && !nonfiction) { strongW = 2; termW = 0.5; termCap = 1.5; descW = 0.5; }
       if (g.factual && nonfiction) { strongW = 7; }
-      var strongHits = uniq(c.heads.map(function (h) { var m = g.strong.exec(h); return m ? m[0] : ''; }));
+      var strongHits = uniq(heads.map(function (h) { var m = g.strong.exec(h); return m ? m[0] : ''; }));
       if (strongHits.length) { score += strongW + (g.soft ? 0 : Math.min(4, 2 * (strongHits.length - 1))); matched = matched.concat(strongHits); }
-      var t = 0;
+      // A Library of Congress heading says what the book is about; a bookseller's
+      // category is looser. A strong match in the catalogue record counts for more.
+      if (!g.factual && c.cat.some(function (h) { return g.strong.test(h); })) score += 2;
+      var t = 0, weakHits = [], firm = strongHits.length > 0;
       g.terms.forEach(function (src) {
-        var hit = firstMatch(c.heads, rx(src));
-        if (hit) { t += termW; matched.push(hit); }
+        var hit = firstMatch(heads, rx(src));
+        if (!hit) return;
+        if ((g.weak || []).indexOf(src) > -1) { weakHits.push(hit); return; }
+        t += termW; matched.push(hit); firm = true;
       });
+      if (firm) weakHits.forEach(function (hit) { t += termW; matched.push(hit); });
       score += Math.min(termCap, t);
       var inTitle = g.strong.exec(c.titleLc) || g.terms.some(function (src) { return rx(src).test(c.titleLc); });
       if (inTitle) score += 2;
       var d = 0;
       if (c.desc) {
         if (g.strong.test(c.desc)) d += descW;
+        if (g.descStrong && g.descStrong.test(c.desc)) { score += 3; matched.push('summary says it is a true story'); }
         g.desc.forEach(function (src) { if (rx(src).test(c.desc)) d += descW; });
       }
       score += Math.min(g.soft ? 2 : 3, d);
